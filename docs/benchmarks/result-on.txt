@@ -1,0 +1,6 @@
+runner: 4 vCPU, 15 GB RAM
+target 50000/s for 60 s with 5000 vehicles (history sink: on)
+produced               3012304 readings at 50274/s
+processed                43127/s overall, backlog drained 9.9 s after producing stopped
+end-to-end latency  p50 4667 ms  p95 12777 ms  p99 14555 ms (bucket-interpolated)
+processor peak      RSS 341 MB, heap 282 MB, consumer lag 228076 records

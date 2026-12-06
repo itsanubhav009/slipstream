@@ -1,0 +1,6 @@
+200 vehicles x 2 h, 1432820 readings, 1336 injected anomalies
+type                       injected   alerts     TP     FP  precision   recall
+ALERT_TYPE_SPEED_ANOMALY        410      391    391      0      1.000    0.954
+ALERT_TYPE_ENGINE_TEMP_ANOMALY      416      414    413      1      0.998    0.993
+ALERT_TYPE_HARSH_BRAKING        301      292    282     10      0.966    0.937
+ALERT_TYPE_GEOFENCE_BREACH      209      209    209      0      1.000    1.000

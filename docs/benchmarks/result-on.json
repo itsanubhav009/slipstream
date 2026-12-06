@@ -1,0 +1,19 @@
+{
+  "target_rate_per_sec": 50000,
+  "vehicles": 5000,
+  "seconds": 60,
+  "produced": 3012304,
+  "produce_rate_per_sec": 50273.77772814387,
+  "processed_rate_per_sec": 43127.199573202015,
+  "seconds_to_drain_after_producing": 9.928969275,
+  "e2e_latency_ms_p50_p95_p99": [
+    4667.344891203543,
+    12777.494459053063,
+    14555.498891810614
+  ],
+  "processor_peak_rss_mb": 341.3203125,
+  "processor_peak_heap_mb": 281.5546875,
+  "peak_consumer_lag": 228076,
+  "history_sink": "on",
+  "started_at": "2026-12-06T10:33:40.661948089Z"
+}
