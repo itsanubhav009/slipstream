@@ -63,3 +63,8 @@ type All struct {
 }
 
 var _ processor.Sinks = All{}
+
+// WithoutHistory skips OpenSearch. Only for load tests that isolate the processor's cost.
+type WithoutHistory struct{ All }
+
+func (WithoutHistory) WriteHistory(context.Context, []*pb.TelemetryEvent) error { return nil }

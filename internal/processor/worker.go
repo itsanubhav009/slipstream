@@ -31,6 +31,9 @@ type Record struct {
 	Offset      int64
 	TimestampMs int64
 	Value       []byte
+	// SentAtNs is the producer's wall clock from the optional "sent-at-ns" header, used only
+	// to measure end-to-end latency in load tests. It never influences processing.
+	SentAtNs int64
 }
 
 type Checkpoint struct {

@@ -57,8 +57,14 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer producer.Close()
-	sinks := sink.All{Postgres: pg, Redis: &sink.Redis{Client: rdb}, OpenSearch: search,
+	all := sink.All{Postgres: pg, Redis: &sink.Redis{Client: rdb}, OpenSearch: search,
 		Kafka: &sink.Kafka{Client: producer, AlertsTopic: cfg.AlertsTopic, LateTopic: cfg.LateTopic, RejectedTopic: cfg.RejectedTopic}}
+	var sinks processor.Sinks = all
+	if config.String("HISTORY", "on") == "off" {
+		// Load-test switch: measures the processor without OpenSearch indexing in the path.
+		sinks = sink.WithoutHistory{All: all}
+		log.Warn("history sink disabled (HISTORY=off)")
+	}
 
 	m := metrics.NewProcessor()
 	ccfg := processor.DefaultConsumerConfig(cfg.Brokers)

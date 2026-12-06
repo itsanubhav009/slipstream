@@ -170,6 +170,13 @@ func (c *Consumer) run(ctx context.Context, p int32, r *partitionRunner) {
 			st, err := r.worker.Handle(ctx, batch)
 			if err == nil {
 				c.observe(label, st, time.Since(start))
+				// End-to-end: from produce to this batch's outputs being durable.
+				now := time.Now().UnixNano()
+				for _, rec := range batch {
+					if rec.SentAtNs > 0 {
+						c.m.EndToEnd.Observe(float64(now-rec.SentAtNs) / 1e9)
+					}
+				}
 				break
 			}
 			// A sink failed partway. Retrying the batch is safe: every sink is idempotent and
@@ -194,6 +201,16 @@ func (c *Consumer) run(ctx context.Context, p int32, r *partitionRunner) {
 		}
 		c.log.Info("partition drained", "partition", p, "open_window_readings_to_replay", held)
 	}
+}
+
+func sentAt(r *kgo.Record) int64 {
+	for _, h := range r.Headers {
+		if h.Key == "sent-at-ns" {
+			n, _ := strconv.ParseInt(string(h.Value), 10, 64)
+			return n
+		}
+	}
+	return 0
 }
 
 func stage(err error) string {
@@ -260,7 +277,7 @@ func (c *Consumer) Run(ctx context.Context) error {
 			}
 			batch := make([]Record, len(fp.Records))
 			for i, rec := range fp.Records {
-				batch[i] = Record{Partition: rec.Partition, Offset: rec.Offset, TimestampMs: rec.Timestamp.UnixMilli(), Value: rec.Value}
+				batch[i] = Record{Partition: rec.Partition, Offset: rec.Offset, TimestampMs: rec.Timestamp.UnixMilli(), Value: rec.Value, SentAtNs: sentAt(rec)}
 			}
 			last := fp.Records[len(fp.Records)-1].Offset
 			c.m.ConsumerLag.WithLabelValues(strconv.Itoa(int(fp.Partition))).Set(float64(fp.HighWatermark - last - 1))

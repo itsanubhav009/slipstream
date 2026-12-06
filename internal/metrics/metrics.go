@@ -18,6 +18,7 @@ type Processor struct {
 	HeldPoints      *prometheus.GaugeVec // partition: readings held in open panes
 	SinkErrors      *prometheus.CounterVec
 	AssignedWorkers prometheus.Gauge
+	EndToEnd        prometheus.Histogram // produce to durable outputs, for records carrying sent-at-ns
 }
 
 func NewProcessor() *Processor {
@@ -46,8 +47,11 @@ func NewProcessor() *Processor {
 			Help: "Batches that failed in a sink and were retried."}, []string{"stage"}),
 		AssignedWorkers: prometheus.NewGauge(prometheus.GaugeOpts{Name: "slipstream_assigned_partitions",
 			Help: "Partitions currently owned by this processor."}),
+		EndToEnd: prometheus.NewHistogram(prometheus.HistogramOpts{Name: "slipstream_e2e_latency_seconds",
+			Help:    "From produce (sent-at-ns header) to the record's outputs being written. Load tests only.",
+			Buckets: []float64{.005, .01, .025, .05, .075, .1, .15, .2, .3, .5, .75, 1, 1.5, 2, 3, 5, 7.5, 10, 15, 20, 30, 60}}),
 	}
-	r.MustRegister(m.Events, m.Alerts, m.WindowsClosed, m.WindowCloseLag, m.ConsumerLag, m.Checkpoints, m.BatchSeconds, m.HeldPoints, m.SinkErrors, m.AssignedWorkers)
+	r.MustRegister(m.Events, m.Alerts, m.WindowsClosed, m.WindowCloseLag, m.ConsumerLag, m.Checkpoints, m.BatchSeconds, m.HeldPoints, m.SinkErrors, m.AssignedWorkers, m.EndToEnd)
 	return m
 }
 

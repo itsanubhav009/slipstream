@@ -1,0 +1,68 @@
+name: loadtest
+# Manual: a load test is a measurement, not a gate. Results are uploaded as an artifact and
+# copied into docs/BENCHMARK.md by hand, with the runner type recorded next to them.
+on:
+  workflow_dispatch:
+    inputs:
+      rate: { description: "target readings per second", default: "50000" }
+      seconds: { description: "seconds to produce", default: "60" }
+
+jobs:
+  loadtest:
+    runs-on: ubuntu-latest
+    strategy:
+      max-parallel: 1
+      matrix:
+        history: ["off", "on"]
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: slipstream, POSTGRES_PASSWORD: slipstream, POSTGRES_DB: slipstream }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U slipstream" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+      opensearch:
+        image: opensearchproject/opensearch:2.18.0
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: -Xms1g -Xmx1g
+        ports: ["9200:9200"]
+    env:
+      DATABASE_URL: postgres://slipstream:slipstream@localhost:5432/slipstream
+      REDIS_ADDR: localhost:6379
+      OPENSEARCH_URL: http://localhost:9200
+      KAFKA_BROKERS: localhost:19092
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - name: start redpanda
+        run: |
+          docker run -d --name redpanda -p 19092:19092 docker.redpanda.com/redpandadata/redpanda:v24.3.7 \
+            redpanda start --mode dev-container --smp 2 --memory 2G \
+            --kafka-addr 0.0.0.0:19092 --advertise-kafka-addr localhost:19092
+          for i in $(seq 1 60); do docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' && curl -fs localhost:9200/_cluster/health >/dev/null && break; sleep 2; done
+          docker exec redpanda rpk topic create telemetry -p 8
+          docker exec redpanda rpk topic create alerts telemetry.late telemetry.rejected -p 4
+      - run: go build -o bin/processor ./cmd/processor && go build -o bin/loadtest ./cmd/loadtest
+      - name: run
+        shell: bash
+        run: |
+          set -o pipefail
+          echo "runner: $(nproc) vCPU, $(free -g | awk '/Mem:/{print $2}') GB RAM" | tee result-${{ matrix.history }}.txt
+          HISTORY=${{ matrix.history }} ./bin/processor > processor.log 2>&1 &
+          sleep 5
+          ./bin/loadtest -rate ${{ inputs.rate }} -seconds ${{ inputs.seconds }} -history-label ${{ matrix.history }} \
+            -out result-${{ matrix.history }}.json | tee -a result-${{ matrix.history }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loadtest-history-${{ matrix.history }}
+          path: |
+            result-*.txt
+            result-*.json
+            processor.log
