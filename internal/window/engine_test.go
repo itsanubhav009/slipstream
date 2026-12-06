@@ -7,8 +7,6 @@ import (
 	"testing"
 )
 
-const min = 60_000
-
 func pt(ts int64, seq uint64, speed float64, off int64) Point {
 	// Moves north 0.0001 degrees (about 11 m) per second, burns 0.01% fuel per second.
 	return Point{TsMs: ts, Seq: seq, Lat: 12.97 + float64(ts/1000)*0.0001, Lon: 77.59, Speed: speed, Fuel: 80 - float64(ts/1000)*0.01, Offset: off}

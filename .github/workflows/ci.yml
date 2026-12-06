@@ -60,7 +60,10 @@ jobs:
           done
           docker logs redpanda; exit 1
       - run: go vet ./...
-      - run: go test -race -count=1 -v ./... 2>&1 | tee test.log
+      - name: go test
+        # pipefail: without it the pipe through tee reports tee's exit code, not go test's.
+        shell: bash
+        run: set -o pipefail; go test -race -count=1 -v ./... 2>&1 | tee test.log
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: test-log, path: test.log }

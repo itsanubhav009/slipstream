@@ -47,7 +47,7 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
-	defer rdb.Close()
+	defer func() { _ = rdb.Close() }()
 	search := &sink.OpenSearch{URL: cfg.OpenSearchURL, Index: cfg.HistoryIndex, Client: &http.Client{Timeout: 30 * time.Second}}
 	if err := search.EnsureIndex(ctx); err != nil {
 		return err
@@ -75,7 +75,7 @@ func run(log *slog.Logger) error {
 			log.Error("metrics server", "err", err)
 		}
 	}()
-	defer srv.Close()
+	defer func() { _ = srv.Close() }()
 
 	done := make(chan error, 1)
 	go func() { done <- consumer.Run(ctx) }()

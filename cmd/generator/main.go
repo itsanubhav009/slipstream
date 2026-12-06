@@ -19,6 +19,13 @@ import (
 )
 
 func main() {
+	if err := run(); err != nil {
+		slog.Error("generator failed", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	vehicles := flag.Int("vehicles", 200, "fleet size; each vehicle emits 1 reading per simulated second")
 	seconds := flag.Int("seconds", 0, "simulated seconds to produce (0 = until stopped)")
 	speedup := flag.Float64("speedup", 1, "simulated seconds per wall second (0 = as fast as possible)")
@@ -33,8 +40,7 @@ func main() {
 	cl, err := kgo.NewClient(kgo.SeedBrokers(cfg.Brokers...), kgo.DefaultProduceTopic(cfg.Topic),
 		kgo.ProducerLinger(10*time.Millisecond), kgo.RecordPartitioner(kgo.StickyKeyPartitioner(nil)))
 	if err != nil {
-		log.Error("kafka", "err", err)
-		os.Exit(1)
+		return err
 	}
 	defer cl.Close()
 
@@ -70,7 +76,8 @@ func main() {
 		}
 	}
 	if err := cl.Flush(context.Background()); err != nil {
-		log.Error("flush", "err", err)
+		return err
 	}
 	log.Info("done", "records", sent, "injected_anomalies", len(fleet.Truth))
+	return nil
 }

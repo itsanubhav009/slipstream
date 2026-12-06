@@ -57,7 +57,9 @@ func Gateway(s *Service) http.Handler {
 					return
 				}
 				b, _ := protojson.Marshal(a)
-				fmt.Fprintf(w, "data: %s\n\n", b)
+				if _, err := fmt.Fprintf(w, "data: %s\n\n", b); err != nil {
+					return // client went away
+				}
 				flusher.Flush()
 			}
 		}

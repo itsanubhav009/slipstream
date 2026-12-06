@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -128,7 +129,7 @@ func scrape(port int) map[string]float64 {
 	if err != nil {
 		return nil
 	}
-	defer res.Body.Close()
+	defer func() { _ = res.Body.Close() }()
 	out := map[string]float64{}
 	sc := bufio.NewScanner(res.Body)
 	for sc.Scan() {
@@ -182,22 +183,30 @@ func readBack(t *testing.T, e env, topic string, total int) map[int32][]processo
 	return out
 }
 
-// memorySinks records what an uninterrupted, single-threaded run produces.
+// memorySinks records what an uninterrupted run produces. Partition workers share one sink
+// and call it concurrently, as they share the real sinks, so it locks. Nil maps record nothing.
 type memorySinks struct {
+	mu       sync.Mutex
 	aggs     map[string]window.Aggregate
 	accepted map[string]*pb.TelemetryEvent
 	late     int
 }
 
 func (m *memorySinks) WriteHistory(_ context.Context, evs []*pb.TelemetryEvent) error {
-	for _, e := range evs {
-		m.accepted[sink.DocID(e)] = e
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.accepted != nil {
+		for _, e := range evs {
+			m.accepted[sink.DocID(e)] = e
+		}
 	}
 	return nil
 }
 func (m *memorySinks) UpdateHotState(context.Context, []*pb.TelemetryEvent) error { return nil }
 func (m *memorySinks) PublishAlerts(context.Context, []*pb.Alert) error           { return nil }
 func (m *memorySinks) PublishRejected(_ context.Context, rs []processor.Rejected) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for _, r := range rs {
 		if r.Reason == "late" {
 			m.late++
@@ -206,8 +215,12 @@ func (m *memorySinks) PublishRejected(_ context.Context, rs []processor.Rejected
 	return nil
 }
 func (m *memorySinks) Commit(_ context.Context, aggs []window.Aggregate, _ processor.Checkpoint) error {
-	for _, a := range aggs {
-		m.aggs[fmt.Sprintf("%s|%s|%d", a.DeviceID, a.Window, a.Start)] = a
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.aggs != nil {
+		for _, a := range aggs {
+			m.aggs[fmt.Sprintf("%s|%s|%d", a.DeviceID, a.Window, a.Start)] = a
+		}
 	}
 	return nil
 }
@@ -304,14 +317,14 @@ func TestKillRestartAndRebalanceAgainstRealKafka(t *testing.T) {
 	for sc.Scan() {
 		body.WriteString(sc.Text())
 	}
-	res.Body.Close()
+	_ = res.Body.Close()
 	if !strings.Contains(body.String(), fmt.Sprintf(`"count":%d`, len(want.accepted))) {
 		t.Fatalf("history count: %s, want %d", body.String(), len(want.accepted))
 	}
 
 	// Hot state: each vehicle's newest accepted reading, despite out-of-order delivery.
 	rdb := redis.NewClient(&redis.Options{Addr: e.redis})
-	defer rdb.Close()
+	defer func() { _ = rdb.Close() }()
 	newest := map[string]*pb.TelemetryEvent{}
 	for _, ev := range want.accepted {
 		if cur := newest[ev.DeviceId]; cur == nil || ev.EventTimeMs > cur.EventTimeMs {
@@ -349,13 +362,13 @@ func countTopic(t *testing.T, e env, topic string) int {
 	return n
 }
 
-// slowSinks makes every batch take time, so input outruns processing.
+// slowSinks makes every batch take time, so input outruns processing. It keeps nothing.
 type slowSinks struct {
 	memorySinks
 	delay time.Duration
 }
 
-func (s *slowSinks) Commit(ctx context.Context, aggs []window.Aggregate, c processor.Checkpoint) error {
+func (s *slowSinks) Commit(context.Context, []window.Aggregate, processor.Checkpoint) error {
 	time.Sleep(s.delay)
 	return nil
 }
@@ -366,59 +379,89 @@ func (noCheckpoints) LoadCheckpoint(context.Context, int32) (*processor.Checkpoi
 	return nil, nil
 }
 
-// I3: a 10x input spike grows consumer lag, not memory.
+// produceStreaming generates and produces tick by tick, so the test never holds the whole
+// stream in memory: the heap measured below is the consumer's, not the test's.
+func produceStreaming(t *testing.T, e env, topic string, cfg generator.Config, seconds int) (records, encodedBytes int) {
+	cl, err := kgo.NewClient(kgo.SeedBrokers(e.brokers...), kgo.DefaultProduceTopic(topic))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cl.Close()
+	fleet := generator.NewFleet(cfg)
+	for s := 0; s < seconds; s++ {
+		ticks := fleet.Tick()
+		recs := make([]*kgo.Record, len(ticks))
+		for i, x := range ticks {
+			v, _ := proto.Marshal(x.Event)
+			encodedBytes += len(v)
+			recs[i] = &kgo.Record{Key: []byte(x.Event.DeviceId), Value: v, Timestamp: time.UnixMilli(x.ArrivalMs)}
+		}
+		if err := cl.ProduceSync(context.Background(), recs...).FirstErr(); err != nil {
+			t.Fatal(err)
+		}
+		records += len(recs)
+	}
+	return records, encodedBytes
+}
+
+func heapInUse() uint64 {
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	return ms.HeapInuse
+}
+
+// I3: a 10x input spike grows consumer lag, not memory. The whole backlog lands in Kafka
+// before the consumer starts, far faster than the slow sink can drain it.
 func TestBackpressureKeepsMemoryFlat(t *testing.T) {
 	e := setup(t)
 	topic := e.topic("spike")
 	createTopics(t, e, topic)
-	em, _ := generator.Generate(generator.DefaultConfig(5, 1000), 600) // ~600k readings
-	produce(t, e, topic, em)
+	records, encoded := produceStreaming(t, e, topic, generator.DefaultConfig(5, 1000), 600)
 
 	cfg := processor.DefaultConsumerConfig(e.brokers)
 	cfg.Topic, cfg.Group = topic, e.topic("spike-group")
-	cfg.Worker.CheckpointEvery = 0 // commit (and so sleep) on every batch
-	sinks := &slowSinks{memorySinks: memorySinks{aggs: map[string]window.Aggregate{}, accepted: map[string]*pb.TelemetryEvent{}}, delay: 20 * time.Millisecond}
-	sinks.memorySinks.accepted = nil // do not retain readings: we are measuring the consumer, not the test
+	cfg.Worker.CheckpointEvery = 0 // commit, and so sleep, on every batch
+	sinks := &slowSinks{delay: 200 * time.Millisecond}
 	m := metrics.NewProcessor()
-	cons, err := processor.NewConsumer(cfg, discardHistory{sinks}, noCheckpoints{}, m, nilLogger())
+	cons, err := processor.NewConsumer(cfg, sinks, noCheckpoints{}, m, nilLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
+	baseline := heapInUse()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- cons.Run(ctx) }()
 
-	var peakHeap uint64
-	var peakLag float64
-	deadline := time.Now().Add(20 * time.Second)
-	for time.Now().Before(deadline) {
-		runtime.GC()
-		var ms runtime.MemStats
-		runtime.ReadMemStats(&ms)
-		peakHeap = max(peakHeap, ms.HeapInuse)
-		peakLag = max(peakLag, gaugeSum(m))
+	const samples = 48 // 12 s at 250 ms
+	heap := make([]uint64, 0, samples)
+	var peakLag, endLag float64
+	for i := 0; i < samples; i++ {
 		time.Sleep(250 * time.Millisecond)
+		heap = append(heap, heapInUse())
+		endLag = gaugeSum(m)
+		peakLag = max(peakLag, endLag)
 	}
 	cancel()
-	<-done
-	rawBytes := 0
-	for _, x := range em {
-		rawBytes += proto.Size(x.Event)
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("input %d records (%d MB encoded); peak consumer lag %.0f records; peak heap in use %d MB",
-		len(em), rawBytes>>20, peakLag, peakHeap>>20)
-	if peakLag < float64(len(em))/4 {
-		t.Fatalf("lag peaked at %.0f: the sink was not slow enough to build a backlog", peakLag)
+	firstHalf, secondHalf := slices.Max(heap[:samples/2]), slices.Max(heap[samples/2:])
+	growth := int64(max(firstHalf, secondHalf)) - int64(baseline)
+	t.Logf("input %d records (%d MB encoded); consumer lag peak %.0f, at end %.0f; heap growth over baseline %d MB; max heap first half %d MB, second half %d MB",
+		records, encoded>>20, peakLag, endLag, growth>>20, firstHalf>>20, secondHalf>>20)
+	if endLag < float64(records)/2 {
+		t.Fatalf("lag at end %.0f: the backlog drained, so this run does not test backpressure", endLag)
 	}
-	// Window state for 1000 vehicles plus two queued batches per partition, not the backlog.
-	if peakHeap > 400<<20 {
-		t.Fatalf("heap reached %d MB: memory is growing with the backlog", peakHeap>>20)
+	// Bounded: window state for 1000 vehicles + two queued batches per partition + one fetch.
+	if growth > 128<<20 {
+		t.Fatalf("heap grew %d MB over baseline", growth>>20)
+	}
+	// Flat: memory does not keep climbing while the backlog stays large.
+	if secondHalf > firstHalf+16<<20 {
+		t.Fatalf("heap still climbing: %d MB then %d MB", firstHalf>>20, secondHalf>>20)
 	}
 }
-
-type discardHistory struct{ *slowSinks }
-
-func (d discardHistory) WriteHistory(context.Context, []*pb.TelemetryEvent) error { return nil }
 
 func gaugeSum(m *metrics.Processor) float64 {
 	sum := 0.0

@@ -45,7 +45,7 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 	rdb := redis.NewClient(&redis.Options{Addr: cfg.RedisAddr})
-	defer rdb.Close()
+	defer func() { _ = rdb.Close() }()
 	m := metrics.NewAPI()
 	hub := server.NewHub(256, m)
 	go func() {
@@ -63,7 +63,7 @@ func run(log *slog.Logger) error {
 	gs := grpc.NewServer(grpc.ChainUnaryInterceptor(server.UnaryMetrics(m)), grpc.ChainStreamInterceptor(server.StreamMetrics(m)))
 	pb.RegisterSlipstreamServiceServer(gs, svc)
 	reflection.Register(gs) // grpcurl can list and call methods without the .proto file
-	lis, err := net.Listen("tcp", config.String("GRPC_ADDR", ":9090"))
+	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", config.String("GRPC_ADDR", ":9090"))
 	if err != nil {
 		return err
 	}
