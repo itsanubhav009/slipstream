@@ -422,7 +422,7 @@ func TestBackpressureKeepsMemoryFlat(t *testing.T) {
 	cfg := processor.DefaultConsumerConfig(e.brokers)
 	cfg.Topic, cfg.Group = topic, e.topic("spike-group")
 	cfg.Worker.CheckpointEvery = 0 // commit, and so sleep, on every batch
-	sinks := &slowSinks{delay: 200 * time.Millisecond}
+	sinks := &slowSinks{delay: 600 * time.Millisecond}
 	m := metrics.NewProcessor()
 	cons, err := processor.NewConsumer(cfg, sinks, noCheckpoints{}, m, nilLogger())
 	if err != nil {
