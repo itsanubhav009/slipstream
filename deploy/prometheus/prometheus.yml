@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  # Processes run on the host during development (`make run-processor`, `make run-api`).
+  - job_name: processor
+    static_configs: [{ targets: ["host.docker.internal:9101"] }]
+  - job_name: api
+    metrics_path: /metrics
+    static_configs: [{ targets: ["host.docker.internal:8080"] }]

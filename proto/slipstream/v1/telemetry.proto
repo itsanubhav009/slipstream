@@ -1,0 +1,86 @@
+syntax = "proto3";
+
+package slipstream.v1;
+
+option go_package = "github.com/itsanubhav009/slipstream/gen/slipstream/v1;slipstreamv1";
+
+// One reading from one vehicle, emitted at roughly 1 Hz.
+// (device_id, event_time_ms, seq) identifies a reading; duplicates share all three.
+message TelemetryEvent {
+  string device_id = 1;
+  // Monotonic per device, assigned by the device. Gaps mean lost readings.
+  uint64 seq = 2;
+  // When the reading was taken, by the device clock (event time, not arrival time).
+  int64 event_time_ms = 3;
+  double lat = 4;
+  double lon = 5;
+  double speed_kmh = 6;
+  double fuel_pct = 7;
+  double engine_temp_c = 8;
+  repeated string fault_codes = 9;
+}
+
+enum AlertType {
+  ALERT_TYPE_UNSPECIFIED = 0;
+  ALERT_TYPE_SPEED_ANOMALY = 1;
+  ALERT_TYPE_ENGINE_TEMP_ANOMALY = 2;
+  ALERT_TYPE_HARSH_BRAKING = 3;
+  ALERT_TYPE_GEOFENCE_BREACH = 4;
+}
+
+message Alert {
+  // Deterministic: device, event time and type. Replays after a restart produce the same id.
+  string id = 1;
+  string device_id = 2;
+  AlertType type = 3;
+  int64 event_time_ms = 4;
+  double value = 5;
+  double threshold = 6;
+  string detail = 7;
+}
+
+message VehicleState {
+  string device_id = 1;
+  int64 event_time_ms = 2;
+  double lat = 3;
+  double lon = 4;
+  double speed_kmh = 5;
+  double fuel_pct = 6;
+  double engine_temp_c = 7;
+  // "redis" for hot state, "postgres" when served from the latest durable rollup.
+  string source = 8;
+}
+
+message GetVehicleStateRequest {
+  string device_id = 1;
+}
+
+message StreamAlertsRequest {
+  // Empty means all devices.
+  string device_id = 1;
+}
+
+message QueryHistoryRequest {
+  string device_id = 1;
+  int64 from_ms = 2;
+  int64 to_ms = 3;
+  int32 limit = 4;
+}
+
+message GetVehicleStateResponse {
+  VehicleState state = 1;
+}
+
+message StreamAlertsResponse {
+  Alert alert = 1;
+}
+
+message QueryHistoryResponse {
+  repeated TelemetryEvent events = 1;
+}
+
+service SlipstreamService {
+  rpc GetVehicleState(GetVehicleStateRequest) returns (GetVehicleStateResponse);
+  rpc StreamAlerts(StreamAlertsRequest) returns (stream StreamAlertsResponse);
+  rpc QueryHistory(QueryHistoryRequest) returns (QueryHistoryResponse);
+}

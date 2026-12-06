@@ -1,0 +1,66 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      - uses: golangci/golangci-lint-action@v8
+        with: { version: latest }
+      - uses: bufbuild/buf-action@v1
+        with: { setup_only: true }
+      - run: buf lint
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: slipstream, POSTGRES_PASSWORD: slipstream, POSTGRES_DB: slipstream }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U slipstream" --health-interval 2s --health-retries 30
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+      opensearch:
+        image: opensearchproject/opensearch:2.18.0
+        env:
+          discovery.type: single-node
+          DISABLE_SECURITY_PLUGIN: "true"
+          DISABLE_INSTALL_DEMO_CONFIG: "true"
+          OPENSEARCH_JAVA_OPTS: -Xms512m -Xmx512m
+        ports: ["9200:9200"]
+    env:
+      DATABASE_URL: postgres://slipstream:slipstream@localhost:5432/slipstream
+      REDIS_ADDR: localhost:6379
+      OPENSEARCH_URL: http://localhost:9200
+      KAFKA_BROKERS: localhost:19092
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with: { go-version-file: go.mod }
+      # Service containers cannot take a command, and Redpanda needs one.
+      - name: start redpanda
+        run: |
+          docker run -d --name redpanda -p 19092:19092 docker.redpanda.com/redpandadata/redpanda:v24.3.7 \
+            redpanda start --mode dev-container --smp 1 --memory 1G \
+            --kafka-addr 0.0.0.0:19092 --advertise-kafka-addr localhost:19092
+      - name: wait for redpanda and opensearch
+        run: |
+          for i in $(seq 1 60); do
+            docker exec redpanda rpk cluster health 2>/dev/null | grep -q 'Healthy:.*true' \
+              && curl -fs localhost:9200/_cluster/health >/dev/null && exit 0
+            sleep 2
+          done
+          docker logs redpanda; exit 1
+      - run: go vet ./...
+      - run: go test -race -count=1 -v ./... 2>&1 | tee test.log
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: test-log, path: test.log }
